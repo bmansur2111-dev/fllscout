@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 
+function toNullableInt(val) {
+  if (val === '' || val === null || val === undefined) return null;
+  const n = Number(val);
+  return Number.isNaN(n) ? null : n;
+}
+
 export default function AdminPage() {
   const [session, setSession] = useState(null);
   const [email, setEmail] = useState('');
@@ -23,12 +29,18 @@ export default function AdminPage() {
   const [resEventId, setResEventId] = useState('');
   const [teamNumber, setTeamNumber] = useState('');
   const [teamName, setTeamName] = useState('');
+  const [teamCity, setTeamCity] = useState('');
   const [teamInstagram, setTeamInstagram] = useState('');
+  const [match1, setMatch1] = useState('');
+  const [match2, setMatch2] = useState('');
+  const [match3, setMatch3] = useState('');
   const [bestScore, setBestScore] = useState('');
   const [eventRank, setEventRank] = useState('');
+  const [awardsInput, setAwardsInput] = useState('');
 
   // Массовый импорт из Event Hub
   const [bulkText, setBulkText] = useState('');
+  const [bulkAwardsText, setBulkAwardsText] = useState('');
   const [parsedRows, setParsedRows] = useState([]);
 
   async function refreshEvents() {
@@ -95,10 +107,21 @@ export default function AdminPage() {
   async function handleAddResult(e) {
     e.preventDefault();
     setStatusMsg('');
-    const scoreNum = Number(bestScore);
-    const rankNum = Number(eventRank);
 
-    if (Number.isNaN(scoreNum) || scoreNum < 0 || scoreNum > 530) {
+    const m1 = toNullableInt(match1);
+    const m2 = toNullableInt(match2);
+    const m3 = toNullableInt(match3);
+    const manualBest = toNullableInt(bestScore);
+    const rankNum = toNullableInt(eventRank);
+
+    const computedBest = Math.max(
+      manualBest ?? 0,
+      m1 ?? 0,
+      m2 ?? 0,
+      m3 ?? 0
+    );
+
+    if (computedBest < 0 || computedBest > 530) {
       setStatusMsg('Баллы должны быть в диапазоне от 0 до 530.');
       return;
     }
@@ -108,6 +131,9 @@ export default function AdminPage() {
       name: teamName.trim(),
       country: evCountry.trim() || 'Kazakhstan',
     };
+    if (teamCity.trim()) {
+      teamPayload.city = teamCity.trim();
+    }
     if (teamInstagram.trim()) {
       teamPayload.instagram = teamInstagram.trim();
     }
@@ -123,8 +149,12 @@ export default function AdminPage() {
       {
         event_id: resEventId,
         team_number: teamNumber.trim(),
-        best_score: scoreNum,
+        match_1: m1,
+        match_2: m2,
+        match_3: m3,
+        best_score: computedBest,
         event_rank: rankNum,
+        awards: awardsInput.trim() || null,
       },
       { onConflict: 'event_id,team_number' }
     );
@@ -133,18 +163,22 @@ export default function AdminPage() {
       setStatusMsg(`Ошибка результата: ${resErr.message}`);
     } else {
       setStatusMsg(
-        `Результат команды #${teamNumber.trim()} (${scoreNum}/530) сохранен.`
+        `Результат команды #${teamNumber.trim()} (High: ${computedBest}/530) сохранен.`
       );
       setTeamNumber('');
       setTeamName('');
+      setTeamCity('');
       setTeamInstagram('');
+      setMatch1('');
+      setMatch2('');
+      setMatch3('');
       setBestScore('');
       setEventRank('');
+      setAwardsInput('');
     }
   }
 
   function parseEventHubTable(rawText) {
-    // Разбиваем весь текст на отдельные токены (слова/числа/дефисы)
     const normalized = rawText
       .replace(/\r?\n/g, ' ')
       .replace(/\s+/g, ' ')
@@ -152,7 +186,6 @@ export default function AdminPage() {
 
     if (!normalized) return [];
 
-    // Ищем паттерны вида: "1 310112 - Farabi Robotics 440 360 440 420"
     const regex =
       /(?:^|\s)(\d+)\s+(\d+)\s*-\s*(.+?)\s+(\d+)(?=\s+\d+\s+\d+\s*-|\s*$)/g;
 
@@ -162,23 +195,39 @@ export default function AdminPage() {
     while ((match = regex.exec(normalized)) !== null) {
       const rankNum = Number(match[1]);
       const teamNum = match[2].trim();
-      // Внутри match[3] могут идти название команды и числа матчей (High Score, Match 1, Match 2, Match 3).
-      // Выделяем название до первой последовательности из 3–4 чисел в конце блока.
-      const tailMatch = match[3].match(/^(.*?)\s+(\d+)(?:\s+\d+){0,3}$/);
+      const tailMatch = match[3].match(/^(.*?)\s+(\d+)(?:\s+(\d+))?(?:\s+(\d+))?(?:\s+(\d+))?$/);
 
       let teamName = '';
-      let scoreCandidate = Number(match[4]);
+      let highScore = Number(match[4]);
+      let m1 = null;
+      let m2 = null;
+      let m3 = null;
 
       if (tailMatch) {
         teamName = tailMatch[1].trim();
-        scoreCandidate = Number(tailMatch[2]);
+        const nums = [tailMatch[2], tailMatch[3], tailMatch[4], tailMatch[5]]
+          .filter(Boolean)
+          .map(Number);
+
+        if (nums.length >= 4) {
+          highScore = nums[0];
+          m1 = nums[1];
+          m2 = nums[2];
+          m3 = nums[3];
+        } else if (nums.length === 3) {
+          m1 = nums[0];
+          m2 = nums[1];
+          m3 = nums[2];
+          highScore = Math.max(m1, m2, m3);
+        } else if (nums.length > 0) {
+          highScore = Math.max(...nums);
+        }
       } else {
-        // Запасной вариант, если числа шли после названия
         const parts = match[3].trim().split(/\s+/);
         const numIdx = parts.findIndex((p) => /^\d+$/.test(p));
         if (numIdx > 0) {
           teamName = parts.slice(0, numIdx).join(' ').trim();
-          scoreCandidate = Number(parts[numIdx]);
+          highScore = Number(parts[numIdx]);
         } else {
           teamName = match[3].trim();
         }
@@ -187,15 +236,18 @@ export default function AdminPage() {
       if (
         teamNum &&
         teamName &&
-        !Number.isNaN(scoreCandidate) &&
-        scoreCandidate >= 0 &&
-        scoreCandidate <= 530
+        !Number.isNaN(highScore) &&
+        highScore >= 0 &&
+        highScore <= 530
       ) {
         rows.push({
           event_rank: rankNum,
           team_number: teamNum,
           team_name: teamName,
-          best_score: scoreCandidate,
+          match_1: m1,
+          match_2: m2,
+          match_3: m3,
+          best_score: highScore,
         });
       }
     }
@@ -232,8 +284,12 @@ export default function AdminPage() {
     const resultsPayload = parsedRows.map((r) => ({
       event_id: resEventId,
       team_number: r.team_number,
+      match_1: r.match_1,
+      match_2: r.match_2,
+      match_3: r.match_3,
       best_score: r.best_score,
       event_rank: r.event_rank,
+      awards: bulkAwardsText.trim() || null,
     }));
 
     const { error: tErr } = await supabase
@@ -256,6 +312,7 @@ export default function AdminPage() {
 
     setStatusMsg(`Успешно загружено команд: ${parsedRows.length}`);
     setBulkText('');
+    setBulkAwardsText('');
     setParsedRows([]);
   }
 
@@ -410,6 +467,14 @@ export default function AdminPage() {
               />
             </div>
             <div className="field">
+              <label>City (optional)</label>
+              <input
+                placeholder="Kokshetau"
+                value={teamCity}
+                onChange={(e) => setTeamCity(e.target.value)}
+              />
+            </div>
+            <div className="field">
               <label>Instagram (optional)</label>
               <input
                 placeholder="@ctrlrex или https://instagram.com/..."
@@ -418,7 +483,40 @@ export default function AdminPage() {
               />
             </div>
             <div className="field">
-              <label>Best Score (out of 530)</label>
+              <label>Match 1 (out of 530)</label>
+              <input
+                type="number"
+                min="0"
+                max="530"
+                placeholder="420"
+                value={match1}
+                onChange={(e) => setMatch1(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Match 2 (out of 530)</label>
+              <input
+                type="number"
+                min="0"
+                max="530"
+                placeholder="455"
+                value={match2}
+                onChange={(e) => setMatch2(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Match 3 (out of 530)</label>
+              <input
+                type="number"
+                min="0"
+                max="530"
+                placeholder="485"
+                value={match3}
+                onChange={(e) => setMatch3(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>High Score / Best Score (auto if empty)</label>
               <input
                 type="number"
                 min="0"
@@ -426,7 +524,6 @@ export default function AdminPage() {
                 placeholder="485"
                 value={bestScore}
                 onChange={(e) => setBestScore(e.target.value)}
-                required
               />
             </div>
             <div className="field">
@@ -438,6 +535,14 @@ export default function AdminPage() {
                 value={eventRank}
                 onChange={(e) => setEventRank(e.target.value)}
                 required
+              />
+            </div>
+            <div className="field">
+              <label>Awards (comma or new line separated)</label>
+              <input
+                placeholder="Robot Performance, Engineering Excellence"
+                value={awardsInput}
+                onChange={(e) => setAwardsInput(e.target.value)}
               />
             </div>
             <button type="submit" className="btn btn-primary">
@@ -479,6 +584,14 @@ export default function AdminPage() {
                 placeholder={'1\n310112 - Farabi Robotics\n440\n360\n440\n420'}
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Default Awards for batch (optional)</label>
+              <input
+                placeholder="Champion's Award, Robot Performance"
+                value={bulkAwardsText}
+                onChange={(e) => setBulkAwardsText(e.target.value)}
               />
             </div>
             <button type="button" className="btn" onClick={handlePreviewBulk}>

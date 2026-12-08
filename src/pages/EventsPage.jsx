@@ -160,13 +160,23 @@ export default function EventsPage() {
               <span className="week-title">{week.title}</span>
               <span className="week-dates">{week.dateRange}</span>
             </div>
-            <div className="week-events-grid">
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                width: '100%',
+              }}
+            >
               {week.items.map((ev) => (
                 <Link
                   key={ev.id}
-                  to="/"
+                  to={`/event/${ev.id}`}
                   className="week-event-row"
-                  style={ev.id === highlightId ? { borderColor: 'var(--accent)' } : undefined}
+                  style={{
+                    width: '100%',
+                    ...(ev.id === highlightId ? { borderColor: 'var(--accent)' } : {}),
+                  }}
                 >
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 14 }}>{ev.name}</div>

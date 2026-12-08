@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 
@@ -23,46 +23,102 @@ function formatInstagram(raw) {
   };
 }
 
+function parseAwards(rawAwards) {
+  if (!rawAwards) return [];
+  if (Array.isArray(rawAwards)) return rawAwards.filter(Boolean);
+  return String(rawAwards)
+    .split(/[,\n;|]+/)
+    .map((a) => a.trim())
+    .filter(Boolean);
+}
+
+function getEventHighScore(item) {
+  return Math.max(
+    Number(item.best_score) || 0,
+    Number(item.match_1) || 0,
+    Number(item.match_2) || 0,
+    Number(item.match_3) || 0
+  );
+}
+
+function formatOrdinal(n) {
+  if (!n) return '—';
+  if (n % 100 >= 11 && n % 100 <= 13) return `${n}th`;
+  const last = n % 10;
+  if (last === 1) return `${n}st`;
+  if (last === 2) return `${n}nd`;
+  if (last === 3) return `${n}rd`;
+  return `${n}th`;
+}
+
 export default function TeamProfile() {
   const { number } = useParams();
   const [team, setTeam] = useState(null);
   const [history, setHistory] = useState([]);
+  const [allResults, setAllResults] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function loadTeam() {
       setLoading(true);
-      const [{ data: teamData }, { data: resData }] = await Promise.all([
-        supabase.from('teams').select('*').eq('number', number).single(),
-        supabase
-          .from('results')
-          .select('*, events(*)')
-          .eq('team_number', number),
-      ]);
+      const [{ data: teamData }, { data: resData }, { data: seasonResData }] =
+        await Promise.all([
+          supabase.from('teams').select('*').eq('number', number).single(),
+          supabase.from('results').select('*, events(*)').eq('team_number', number),
+          supabase.from('results').select('team_number, best_score, match_1, match_2, match_3'),
+        ]);
 
       setTeam(teamData || null);
       const sorted = (resData || []).sort((a, b) =>
         (b.events?.date || '').localeCompare(a.events?.date || '')
       );
       setHistory(sorted);
+      setAllResults(seasonResData || []);
       setLoading(false);
     }
     loadTeam();
   }, [number]);
 
-  const maxScore = history.reduce(
-    (max, item) => (item.best_score > max ? item.best_score : max),
-    0
-  );
+  const maxScore = useMemo(() => {
+    return history.reduce((max, item) => {
+      const score = getEventHighScore(item);
+      return score > max ? score : max;
+    }, 0);
+  }, [history]);
 
-  function parseAwards(rawAwards) {
-    if (!rawAwards) return [];
-    if (Array.isArray(rawAwards)) return rawAwards.filter(Boolean);
-    return String(rawAwards)
-      .split(/[,\n;|]+/)
-      .map((a) => a.trim())
-      .filter(Boolean);
-  }
+  const siteRankInfo = useMemo(() => {
+    const bestByTeam = new Map();
+    for (const r of allResults) {
+      if (!r.team_number) continue;
+      const score = getEventHighScore(r);
+      const prev = bestByTeam.get(r.team_number) ?? 0;
+      if (score > prev) bestByTeam.set(r.team_number, score);
+    }
+
+    if (!bestByTeam.has(number)) {
+      return { rankLabel: '—', totalTeams: bestByTeam.size };
+    }
+
+    const sortedScores = Array.from(bestByTeam.entries()).sort((a, b) => b[1] - a[1]);
+    let currentRank = 0;
+    let foundRank = null;
+
+    for (let i = 0; i < sortedScores.length; i += 1) {
+      const [teamNum, score] = sortedScores[i];
+      if (i === 0 || score !== sortedScores[i - 1][1]) {
+        currentRank = i + 1;
+      }
+      if (teamNum === number) {
+        foundRank = currentRank;
+        break;
+      }
+    }
+
+    return {
+      rankLabel: formatOrdinal(foundRank),
+      totalTeams: sortedScores.length,
+    };
+  }, [allResults, number]);
 
   const insta = formatInstagram(team?.instagram);
 
@@ -110,14 +166,26 @@ export default function TeamProfile() {
               <div>Season: BIOGLOW (2026–2027)</div>
             </div>
 
-            <div className="stats-grid" style={{ marginTop: 16 }}>
-              <div className="stat-box">
-                <div className="muted">Season High Score</div>
-                <div className="val">{maxScore} / 530</div>
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 10 }}>
+                Quick Stats
               </div>
-              <div className="stat-box">
-                <div className="muted">Events Attended</div>
-                <div className="val">{history.length}</div>
+              <div className="stats-grid">
+                <div className="stat-box">
+                  <div className="muted">Season High Score</div>
+                  <div className="val">{maxScore} / 530</div>
+                </div>
+                <div className="stat-box">
+                  <div className="muted">Site Rank</div>
+                  <div className="val">
+                    {siteRankInfo.rankLabel}
+                    {siteRankInfo.totalTeams > 0 ? ` / ${siteRankInfo.totalTeams}` : ''}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="muted">Events Attended</div>
+                  <div className="val">{history.length}</div>
+                </div>
               </div>
             </div>
           </div>
@@ -129,14 +197,26 @@ export default function TeamProfile() {
           ) : (
             history.map((item) => {
               const awardsList = parseAwards(item.awards);
+              const eventHighScore = getEventHighScore(item);
+              const m1 = item.match_1 ?? '—';
+              const m2 = item.match_2 ?? '—';
+              const m3 = item.match_3 ?? '—';
 
               return (
                 <div key={item.id} className="event-history-card">
                   <div className="event-history-top">
                     <div>
-                      <div style={{ fontWeight: 700, fontSize: 16 }}>
+                      <Link
+                        to={`/event/${item.event_id}`}
+                        style={{
+                          fontWeight: 700,
+                          fontSize: 16,
+                          color: 'inherit',
+                          textDecoration: 'none',
+                        }}
+                      >
                         {item.events?.name}
-                      </div>
+                      </Link>
                       <div className="muted" style={{ marginTop: 4 }}>
                         {item.events?.season || 'BIOGLOW'} ·{' '}
                         {item.events?.city ? `${item.events.city} · ` : ''}
@@ -152,9 +232,35 @@ export default function TeamProfile() {
                         flexWrap: 'wrap',
                       }}
                     >
-                      <span className="rank-badge">Rank #{item.event_rank}</span>
-                      <span className="score-pill">{item.best_score} / 530</span>
+                      {item.event_rank != null && (
+                        <span className="rank-badge">Rank #{item.event_rank}</span>
+                      )}
+                      <span className="score-pill">High: {eventHighScore} / 530</span>
                     </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: 12,
+                      flexWrap: 'wrap',
+                      marginTop: 12,
+                      paddingTop: 12,
+                      borderTop: '1px solid var(--border)',
+                      fontSize: 14,
+                    }}
+                  >
+                    <span>
+                      <strong>Match 1:</strong> {m1}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      <strong>Match 2:</strong> {m2}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      <strong>Match 3:</strong> {m3}
+                    </span>
                   </div>
 
                   <div
